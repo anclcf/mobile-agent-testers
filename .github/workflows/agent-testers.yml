@@ -390,8 +390,16 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.ios) }}
     steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }   # no token in .git/config: the agent reads text the app wrote
+      # This runner cannot reach github.com over git/HTTPS (the network drops it);
+      # codeload.github.com does answer, so take the source as a tarball instead of
+      # actions/checkout. A local commit keeps `git checkout -- scripts` working below.
+      - name: Workspace from codeload tarball (github.com git is blocked here)
+        run: |
+          curl -fsSL -o /tmp/repo.tgz "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}"
+          tar xzf /tmp/repo.tgz -C "$GITHUB_WORKSPACE" --strip-components=1
+          git init -q
+          git add -A
+          git -c user.email=ci@localhost -c user.name=ci commit -qm "workspace snapshot"
       - uses: actions/download-artifact@v4
         with: { name: app-ios }
       - name: Decrypt .app
