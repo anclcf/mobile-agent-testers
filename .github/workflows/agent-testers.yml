@@ -395,8 +395,17 @@ jobs:
       # actions/checkout. A local commit keeps `git checkout -- scripts` working below.
       - name: Workspace from codeload tarball (github.com git is blocked here)
         run: |
-          curl -fsSL -o /tmp/repo.tgz "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}"
-          tar xzf /tmp/repo.tgz -C "$GITHUB_WORKSPACE" --strip-components=1
+          CACHE="$HOME/.mobile-agent-testers/cache/${GITHUB_SHA}.tgz"
+          mkdir -p "$(dirname "$CACHE")"
+          if ! tar tzf "$CACHE" >/dev/null 2>&1; then
+            rm -f "$CACHE"
+            for url in \
+              "https://gh-proxy.com/https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+              "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}"; do
+              curl -fsSL -o "$CACHE.part" "$url" && tar tzf "$CACHE.part" >/dev/null 2>&1 && mv "$CACHE.part" "$CACHE" && break
+            done
+          fi
+          tar xzf "$CACHE" -C "$GITHUB_WORKSPACE" --strip-components=1
           git init -q
           git add -A
           git -c user.email=ci@localhost -c user.name=ci commit -qm "workspace snapshot"
