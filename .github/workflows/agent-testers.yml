@@ -402,7 +402,8 @@ jobs:
             for url in \
               "https://gh-proxy.com/https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
               "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}"; do
-              curl -fsSL -o "$CACHE.part" "$url" && tar tzf "$CACHE.part" >/dev/null 2>&1 && mv "$CACHE.part" "$CACHE" && break
+              curl -fsSL --connect-timeout 20 --max-time 900 -o "$CACHE.part" "$url" \
+                && tar tzf "$CACHE.part" >/dev/null 2>&1 && mv "$CACHE.part" "$CACHE" && break
             done
           fi
           tar xzf "$CACHE" -C "$GITHUB_WORKSPACE" --strip-components=1
