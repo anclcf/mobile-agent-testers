@@ -276,45 +276,77 @@ jobs:
           git init -q
           git add -A
           git -c user.email=ci@localhost -c user.name=ci commit -qm "workspace snapshot"
-      # The artifact CDN is slow and cuts big transfers off on this network
-      # (download-artifact silently kept a truncated file), so fetch it here with
-      # resume and verify the zip before extracting.
-      - name: Download the APK artifact (resume until intact)
+      # The artifact CDN is slow, stalls for minutes and cuts big transfers off on
+      # this network (download-artifact silently kept a truncated file), so fetch it
+      # in parallel byte ranges that each resume on their own, cache it per artifact
+      # id, and only continue once the zip extracts to the expected encrypted APK.
+      - name: Download the APK artifact (parallel chunks, verified)
         env:
           TOKEN: ${{ github.token }}
         run: |
-          # This script validates every move itself, so it does not run under `-e`:
-          # unzip can report a nonzero status even after writing a complete file,
-          # and that used to fail the step with the APK already on disk.
+          # This script checks every move itself, so it does not run under `-e`:
+          # unzip can report a nonzero status right after writing a complete file.
           set +e
-          rm -f "$RUNNER_TEMP/app.zip" app.apk.enc
-          ID=$(curl -fsSL --connect-timeout 20 --max-time 120 -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts?name=app-android&per_page=1" \
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts"
+          AUTH=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json")
+          ID=$(curl -fsSL --connect-timeout 20 --max-time 120 "${AUTH[@]}" "$API?name=app-android&per_page=1" \
             | python3 -c 'import json,sys; a=json.load(sys.stdin)["artifacts"]; print(a[0]["id"] if a else "")')
           [ -n "$ID" ] || { echo "::error::the app-android artifact is missing"; exit 1; }
+          SIZE=$(curl -fsSL --connect-timeout 20 --max-time 120 "${AUTH[@]}" "$API/$ID" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["size_in_bytes"])')
+          echo "artifact $ID: $SIZE bytes"
+          CACHE="$HOME/.mobile-agent-testers/apk/$ID.zip"   # survives reruns of this job
+          mkdir -p "$(dirname "$CACHE")"
+          rm -f app.apk.enc
           ok=0
-          for i in $(seq 1 30); do
-            URL=$(curl -fsSI --connect-timeout 20 --max-time 120 -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/$ID/zip" \
-              | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r')
-            [ -n "$URL" ] || { echo "attempt $i: no download URL"; sleep 10; continue; }
-            curl -fL -C - --connect-timeout 20 --max-time 900 --speed-limit 2048 --speed-time 60 \
-              --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/app.zip" "$URL" >/dev/null 2>&1
-            rm -f app.apk.enc
-            unzip -t "$RUNNER_TEMP/app.zip" >/dev/null 2>&1
-            if [ $? -eq 0 ]; then
-              unzip -p "$RUNNER_TEMP/app.zip" app.apk.enc > app.apk.enc
+          for round in 1 2 3 4 5 6; do
+            if ! unzip -t "$CACHE" >/dev/null 2>&1; then
+              URL=$(curl -fsSI --connect-timeout 20 --max-time 120 "${AUTH[@]}" "$API/$ID/zip" \
+                | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r')
+              [ -n "$URL" ] || { echo "round $round: no download URL"; sleep 10; continue; }
+              N=6; CHUNK=$(( (SIZE + N - 1) / N ))
+              mkdir -p "$RUNNER_TEMP/chunks"; rm -f "$RUNNER_TEMP"/chunks/*
+              pids=""
+              for i in $(seq 0 $((N-1))); do
+                s=$((i*CHUNK)); e=$((s+CHUNK-1)); [ "$e" -ge "$SIZE" ] && e=$((SIZE-1))
+                want=$((e-s+1)); f="$RUNNER_TEMP/chunks/$i"
+                ( [ -e "$f" ] || : > "$f"
+                  for k in $(seq 1 60); do
+                    have=$(wc -c < "$f" | tr -d ' '); have=${have:-0}
+                    [ "$have" -ge "$want" ] && break
+                    curl -fs -r $((s+have))-$e --connect-timeout 20 --max-time 240 \
+                      --speed-limit 1024 --speed-time 30 "$URL" >> "$f"
+                  done ) &
+                pids="$pids $!"
+              done
+              fail=0; total=0
+              for p in $pids; do wait "$p" || fail=1; done
+              for i in $(seq 0 $((N-1))); do
+                s=$((i*CHUNK)); e=$((s+CHUNK-1)); [ "$e" -ge "$SIZE" ] && e=$((SIZE-1))
+                want=$((e-s+1)); f="$RUNNER_TEMP/chunks/$i"
+                have=0; [ -f "$f" ] && have=$(wc -c < "$f" | tr -d ' ')
+                [ "$have" -ge "$want" ] && { head -c "$want" "$f" > "$f.p"; mv "$f.p" "$f"; } || fail=1
+                total=$((total + have))
+              done
+              echo "round $round: $total/$SIZE bytes (failed chunks: $fail)"
+              if [ "$total" -eq "$SIZE" ]; then
+                : > "$CACHE.tmp"
+                for i in $(seq 0 $((N-1))); do cat "$RUNNER_TEMP/chunks/$i" >> "$CACHE.tmp"; done
+                mv "$CACHE.tmp" "$CACHE"
+                rm -rf "$RUNNER_TEMP/chunks"
+              fi
+            fi
+            if unzip -t "$CACHE" >/dev/null 2>&1; then
+              unzip -p "$CACHE" app.apk.enc > app.apk.enc
               SZ=$(wc -c < app.apk.enc 2>/dev/null | tr -d ' '); SZ=${SZ:-0}
               MAGIC=$(head -c 8 app.apk.enc 2>/dev/null)
               if [ "$SZ" -gt 1000000 ] && [ "$MAGIC" = "Salted__" ]; then
                 echo "APK artifact downloaded and verified: $SZ bytes"; ok=1; break
               fi
-              echo "attempt $i: extracted $SZ bytes, magic '$MAGIC'; retrying"
-            else
-              echo "attempt $i: $(wc -c < "$RUNNER_TEMP/app.zip" 2>/dev/null || echo 0) bytes so far, resuming"
+              echo "round $round: extracted $SZ bytes, magic '$MAGIC'; retrying"
             fi
           done
-          [ "$ok" = 1 ] || { echo "::error::cannot download the APK artifact intact"; exit 1 }
+          [ "$ok" = 1 ] || { echo "::error::cannot download the APK artifact intact"; exit 1; }
       - name: Decrypt APK
         env: { ARTIFACT_PASSPHRASE: "${{ secrets.ARTIFACT_PASSPHRASE }}" }
         run: openssl enc -d -aes-256-cbc -pbkdf2 -in app.apk.enc -out app.apk -pass env:ARTIFACT_PASSPHRASE
