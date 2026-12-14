@@ -69,10 +69,6 @@ on:
         description: Record each phone's screen (encrypted with the results)
         type: boolean
         default: false
-      emulator_window:
-        description: "Android: show the emulator window on this Mac (needs the runner to run in a desktop session; false = headless -no-window)"
-        type: boolean
-        default: true
       replay_path:
         description: "Experimental, Android: after each agent, replay its path on the same phone with no model (docs/replay.md)"
         type: boolean
@@ -491,7 +487,7 @@ jobs:
           LLM_API_KEY: ${{ (inputs.replay_traces == '' || inputs.repair != '') && secrets.LLM_API_KEY || '' }}
           BLOCK_HOSTS: ${{ inputs.block_hosts }}
           RECORD_VIDEO: ${{ inputs.record_video }}
-          EMULATOR_WINDOW: ${{ inputs.emulator_window }}
+          EMULATOR_WINDOW: ${{ vars.EMULATOR_WINDOW }}   # repo variable: "false" = headless
           REPLAY_PATH: ${{ inputs.replay_path }}
           MAP: ${{ inputs.map }}
           REPLAY_TRACES: ${{ inputs.replay_traces }}
@@ -509,7 +505,7 @@ jobs:
           echo no | avdmanager create avd -n "$AVD" -k "system-images;android-$API;google_apis;arm64-v8a" -d "$AVD_PROFILE" --force \
             > "$RUNNER_TEMP/avdmanager.log" 2>&1 \
             || { tail -25 "$RUNNER_TEMP/avdmanager.log"; echo "::error::cannot create the AVD $AVD"; exit 1; }
-          # Window by default (emulator_window); -no-window only when explicitly turned off.
+          # Window by default; EMULATOR_WINDOW=false (repo variable) goes back to headless.
           WINDOW=""
           [ "${EMULATOR_WINDOW:-true}" = "true" ] || WINDOW="-no-window"
           emulator -avd "$AVD" $WINDOW -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 \
