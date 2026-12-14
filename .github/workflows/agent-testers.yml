@@ -35,6 +35,9 @@ on:
       apk_path:
         description: Path of the .apk produced by android_build
         default: ""
+      apk_local_path:
+        description: "Absolute path of an .apk already on the self-hosted Mac: skips the cloud build and its download"
+        default: ""
       ios_build:
         description: "Custom iOS build command or prebuilt download (optional, then set ios_app_path)"
         default: ""
@@ -127,7 +130,7 @@ jobs:
 
   build-android:
     needs: plan
-    if: needs.plan.outputs.android != '[]'
+    if: needs.plan.outputs.android != '[]' && inputs.apk_local_path == ''
     # The APK is built on a GitHub-hosted runner: this Mac's endpoint-encryption
     # agent turns files written by cmake/clang into ciphertext, so native builds
     # fail here. Only the agent (emulator) job runs on the self-hosted Mac.
@@ -276,11 +279,26 @@ jobs:
           git init -q
           git add -A
           git -c user.email=ci@localhost -c user.name=ci commit -qm "workspace snapshot"
+      # An APK that already sits on this Mac: no cloud build, no artifact transfer.
+      # Same contract as the artifact path: a complete zip of at least 1 MB.
+      - name: APK from this Mac
+        if: inputs.apk_local_path != ''
+        env: { APK: "${{ inputs.apk_local_path }}" }
+        run: |
+          [ -f "$APK" ] || { echo "::error::no APK at $APK"; exit 1; }
+          SZ=$(wc -c < "$APK" | tr -d ' ')
+          MAGIC=$(head -c 4 "$APK" | od -An -tx1 | tr -d ' \n')
+          if [ "$SZ" -lt 1000000 ] || [ "$MAGIC" != "504b0304" ]; then
+            echo "::error::$APK is not a complete APK ($SZ bytes, magic '$MAGIC')"; exit 1
+          fi
+          cp "$APK" app.apk
+          echo "APK from $APK: $SZ bytes, SHA-256 $(shasum -a 256 app.apk | cut -d' ' -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
       # The artifact CDN is slow, stalls for minutes and cuts big transfers off on
       # this network (download-artifact silently kept a truncated file), so fetch it
       # in parallel byte ranges that each resume on their own, cache it per artifact
       # id, and only continue once the zip extracts to the expected encrypted APK.
       - name: Download the APK artifact (parallel chunks, verified)
+        if: inputs.apk_local_path == ''
         env:
           TOKEN: ${{ github.token }}
         run: |
@@ -348,6 +366,7 @@ jobs:
           done
           [ "$ok" = 1 ] || { echo "::error::cannot download the APK artifact intact"; exit 1; }
       - name: Decrypt APK
+        if: inputs.apk_local_path == ''
         env: { ARTIFACT_PASSPHRASE: "${{ secrets.ARTIFACT_PASSPHRASE }}" }
         run: openssl enc -d -aes-256-cbc -pbkdf2 -in app.apk.enc -out app.apk -pass env:ARTIFACT_PASSPHRASE
       - name: Tools (Pillow, Claude Code)
@@ -476,7 +495,7 @@ jobs:
           REPLAY_PARAMS: ${{ inputs.replay_traces != '' && secrets.REPLAY_PARAMS || '' }}
           APP_SOURCE: ${{ inputs.source_repo || github.repository }}
           APP_REF: ${{ inputs.ref }}
-          APP_COMMIT: ${{ needs.build-android.outputs.app_commit }}
+          APP_COMMIT: ${{ needs.build-android.outputs.app_commit || github.sha }}
         run: |
           export ANDROID_HOME="$HOME/Library/Android/sdk" ANDROID_SDK_ROOT="$HOME/Library/Android/sdk"
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
