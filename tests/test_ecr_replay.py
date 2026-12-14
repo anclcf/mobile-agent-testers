@@ -215,7 +215,9 @@ class Check(unittest.TestCase):
         refs = set()
         for name in ("agent-testers.yml", "replay-check.yml"):
             text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
-            found = re.findall(r"repository: pierridotite/explore-compile-replay\n\s+ref: (\S+)", text)
+            # actions/checkout: `repository:` + `ref:`; on the self-hosted runners,
+            # which cannot reach github.com over git, the same commit is in ECR_SHA
+            found = re.findall(r"(?:repository: pierridotite/explore-compile-replay\n\s+ref: |ECR_SHA: )([0-9a-f]{40})\b", text)
             self.assertEqual(1, len(found), name)
             self.assertRegex(found[0], r"^[0-9a-f]{40}$")   # a full commit, never a branch
             refs.add(found[0])

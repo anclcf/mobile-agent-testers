@@ -105,7 +105,7 @@ class FlutterBuilds(unittest.TestCase):
         proc = self.build("android", BUILD_ARGS="", BUILD_ARGS_SECRET="")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         args = [a for a in Path(f"{self.log}.build.apk").read_text().split("\n") if a]
-        self.assertEqual(args, ["build", "apk", "--debug", "--target-platform", "android-x64"])
+        self.assertEqual(args, ["build", "apk", "--debug", "--target-platform", "android-arm64"])
 
     def test_ignored_with_a_custom_build_command(self):
         (self.root / "app" / "prebuilt.apk").write_text("apk")
