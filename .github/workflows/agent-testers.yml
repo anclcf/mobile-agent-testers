@@ -249,6 +249,9 @@ jobs:
 
   android:
     needs: [plan, build-android]
+    # always(): a skipped need (the APK already on this Mac) must not skip the job,
+    # but a build that actually failed still keeps it from running.
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.android != '[]' && contains(fromJSON('["success", "skipped"]'), needs.build-android.result)
     # On this Mac, like the ios job: the emulator is arm64 here and the agent
     # reaches the internal model on 127.0.0.1. github.com git is blocked: tarball.
     runs-on: [self-hosted, macOS]
