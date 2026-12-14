@@ -24,13 +24,13 @@ else build_args || exit 1; case "$FW" in
     q flutter pub get || fail
     # Debug, like the iOS Simulator build: no signing key needed, a faster build,
     # and Flutter draws its overflow warnings on screen, where the agents see them
-    q flutter build apk --debug --target-platform android-x64 ${BUILD_ARGV[@]+"${BUILD_ARGV[@]}"} || fail
+    q flutter build apk --debug --target-platform android-arm64 ${BUILD_ARGV[@]+"${BUILD_ARGV[@]}"} || fail
     OUT=$(ls build/app/outputs/flutter-apk/*debug*.apk 2>/dev/null | head -1) ;;
   expo)
     npm_install; q env CI=1 npx expo prebuild --platform android --no-install || fail
-    (cd android && q ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --build-cache ${BUILD_ARGV[@]+"${BUILD_ARGV[@]}"}) || fail; OUT=$(apk android release) ;;
+    (cd android && q ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --build-cache ${BUILD_ARGV[@]+"${BUILD_ARGV[@]}"}) || fail; OUT=$(apk android release) ;;
   react-native)
-    npm_install; (cd android && q ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --build-cache ${BUILD_ARGV[@]+"${BUILD_ARGV[@]}"}) || fail; OUT=$(apk android release) ;;
+    npm_install; (cd android && q ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --build-cache ${BUILD_ARGV[@]+"${BUILD_ARGV[@]}"}) || fail; OUT=$(apk android release) ;;
   capacitor)
     # Release APKs are unsigned in a fresh Capacitor project: the debug APK is self-contained
     npm_install; q npm run build --if-present; q npx cap sync android || fail
